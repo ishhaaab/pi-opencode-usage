@@ -1,0 +1,37 @@
+{
+  "name": "pi-opencode-usage",
+  "version": "1.0.0",
+  "description": "Track OpenCode provider usage in-session — live status bar, /usage command, rolling weekly/monthly progress bars, cross-session persistence.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "opencode",
+    "usage",
+    "stats",
+    "tokens",
+    "status-bar"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "ishhaab",
+    "email": "ishaan2702@gmail.com"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "omp": {
+    "extensions": [
+      "./extensions/opencode-usage.ts"
+    ]
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/opencode-usage.ts"
+    ]
+  }
+}
