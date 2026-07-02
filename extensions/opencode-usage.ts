@@ -263,10 +263,10 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("usage", {
-    description: "Show usage statistics: /usage -opencode [--json|--reset|limit <weekly> <monthly>]",
+    description: "Show usage statistics: /usage -opencode [--json|--reset|limit <w> <m>|limit-pct <w%> <m%>]",
     handler: async (args, ctx) => {
       const tokens = args.trim().split(/\s+/).filter(Boolean);
-      const USAGE = "Usage: /usage -opencode [--json|--reset|limit <weekly> <monthly>]";
+      const USAGE = "Usage: /usage -opencode [--json|--reset|limit <w> <m>|limit-pct <w%> <m%>]";
 
       if (!tokens.includes("-opencode")) {
         ctx.ui.notify(USAGE, "warning");
@@ -294,6 +294,34 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
           ctx.ui.notify("Session counters reset", "info");
           renderStatus(ctx);
         }
+        return;
+      }
+
+      const pctIdx = tokens.indexOf("limit-pct");
+      if (pctIdx !== -1) {
+        const values = tokens.slice(pctIdx + 1).filter((t) => !t.startsWith("-"));
+        if (values.length < 2) {
+          ctx.ui.notify("Usage: /usage -opencode limit-pct <weekly%> <monthly%>  (e.g. limit-pct 83 33)", "warning");
+          return;
+        }
+        const wp = Number.parseFloat(values[0]);
+        const mp = Number.parseFloat(values[1]);
+        if (Number.isNaN(wp) || Number.isNaN(mp) || wp <= 0 || mp <= 0) {
+          ctx.ui.notify("Usage: /usage -opencode limit-pct <weekly%> <monthly%>  (positive numbers)", "warning");
+          return;
+        }
+        const week = store.getRollingWeek();
+        const month = store.getRollingMonth();
+        if (week.totalTokens === 0 || month.totalTokens === 0) {
+          ctx.ui.notify("No usage data yet — can't compute limits from percentages", "warning");
+          return;
+        }
+        const w = Math.round(week.totalTokens / (wp / 100));
+        const m = Math.round(month.totalTokens / (mp / 100));
+        store.setLimits(w, m);
+        pi.appendEntry("opencode-usage-settings", store.getSettings());
+        ctx.ui.notify(`Limits computed: weekly=${w.toLocaleString()} (${wp}% of ${formatTokens(week.totalTokens)}), monthly=${m.toLocaleString()} (${mp}% of ${formatTokens(month.totalTokens)})`, "info");
+        if (ctx.hasUI) renderStatus(ctx);
         return;
       }
 
