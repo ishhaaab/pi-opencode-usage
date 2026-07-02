@@ -48,9 +48,9 @@ interface UsageReport {
 
 /** Settings shape stored as custom session entry. */
 interface UsageSettings {
-  rollingLimitTokens: number;
-  weeklyLimitTokens: number;
-  monthlyLimitTokens: number;
+  rollingLimitUsd: number;
+  weeklyLimitUsd: number;
+  monthlyLimitUsd: number;
 }
 
 /** Providers this extension tracks. */
@@ -60,13 +60,13 @@ const OPENCODE_PROVIDERS: Record<string, true> = {
 };
 const STATS_DB_PATH = join(homedir(), ".omp", "stats.db");
 
-const DEFAULT_ROLLING_LIMIT = 50_000_000;
-const DEFAULT_WEEKLY_LIMIT = 1_000_000;
-const DEFAULT_MONTHLY_LIMIT = 4_000_000;
+const DEFAULT_ROLLING_LIMIT = 12;  // $12 every 5 hours
+const DEFAULT_WEEKLY_LIMIT = 30;   // $30 per week
+const DEFAULT_MONTHLY_LIMIT = 60;  // $60 per month
 const BLOCKS = "▉▊▋▌▍▎▏";
 
 function defaultSettings(): UsageSettings {
-  return { rollingLimitTokens: DEFAULT_ROLLING_LIMIT, weeklyLimitTokens: DEFAULT_WEEKLY_LIMIT, monthlyLimitTokens: DEFAULT_MONTHLY_LIMIT };
+  return { rollingLimitUsd: DEFAULT_ROLLING_LIMIT, weeklyLimitUsd: DEFAULT_WEEKLY_LIMIT, monthlyLimitUsd: DEFAULT_MONTHLY_LIMIT };
 }
 
 function formatTokens(n: number): string {
@@ -129,8 +129,8 @@ class UsageStore {
     for (const entry of entries) {
       if (entry.type === "custom" && entry.customType === "opencode-usage-settings") {
         const d = entry.data as UsageSettings | undefined;
-        if (d && typeof d.weeklyLimitTokens === "number" && typeof d.monthlyLimitTokens === "number") {
-          this.#settings = { weeklyLimitTokens: d.weeklyLimitTokens, monthlyLimitTokens: d.monthlyLimitTokens };
+        if (d && typeof d.rollingLimitUsd === "number" && typeof d.weeklyLimitUsd === "number" && typeof d.monthlyLimitUsd === "number") {
+          this.#settings = { rollingLimitUsd: d.rollingLimitUsd, weeklyLimitUsd: d.weeklyLimitUsd, monthlyLimitUsd: d.monthlyLimitUsd };
         }
       }
     }
@@ -165,7 +165,7 @@ class UsageStore {
   }
 
   setLimits(rolling: number, weekly: number, monthly: number): void {
-    this.#settings = { rollingLimitTokens: rolling, weeklyLimitTokens: weekly, monthlyLimitTokens: monthly };
+    this.#settings = { rollingLimitUsd: rolling, weeklyLimitUsd: weekly, monthlyLimitUsd: monthly };
   }
 
   getSettings(): UsageSettings {
@@ -206,8 +206,9 @@ class UsageStore {
     return r;
   }
 
+
   getLimits(): { rolling: number; weekly: number; monthly: number } {
-    return { rolling: this.#settings.rollingLimitTokens, weekly: this.#settings.weeklyLimitTokens, monthly: this.#settings.monthlyLimitTokens };
+    return { rolling: this.#settings.rollingLimitUsd, weekly: this.#settings.weeklyLimitUsd, monthly: this.#settings.monthlyLimitUsd };
   }
 
   buildReport(): UsageReport {
@@ -226,7 +227,6 @@ class UsageStore {
 export default function opencodeUsage(pi: ExtensionAPI): void {
   const store = new UsageStore();
   pi.setLabel("OpenCode Usage");
-
   const renderStatus = (ctx: { ui: { setStatus: (key: string, text: string | undefined) => void } }): void => {
     const session = store.getSessionUsage();
     const rolling = store.getRolling();
@@ -235,9 +235,9 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
     const limits = store.getLimits();
     const status =
       `opencode: ${formatTokens(session.inputTokens + session.outputTokens)}`
-      + ` | r:${progressBar(rolling.totalTokens, limits.rolling)}`
-      + ` | w:${progressBar(week.totalTokens, limits.weekly)}`
-      + ` | m:${progressBar(month.totalTokens, limits.monthly)}`
+      + ` | r:${progressBar(rolling.costUsd, limits.rolling)}`
+      + ` | w:${progressBar(week.costUsd, limits.weekly)}`
+      + ` | m:${progressBar(month.costUsd, limits.monthly)}`
       + ` | ${session.calls} calls`;
     ctx.ui.setStatus("opencode", status);
   };
@@ -246,12 +246,12 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
     const r = store.buildReport();
     const lines = [
       "OpenCode Usage",
-      `Session:  ${r.session.calls} calls | ${formatTokens(r.session.inputTokens)}↑ ${formatTokens(r.session.outputTokens)}↓ | $${r.session.costUsd.toFixed(4)}`,
-      `Today:    ${r.today.calls} calls | ${formatTokens(r.today.totalTokens)} tok | $${r.today.costUsd.toFixed(4)}`,
-      `Rolling (5h):  ${r.rolling.calls} calls | ${formatTokens(r.rolling.totalTokens)}/${formatTokens(r.limits.rolling)} tok | ${progressBar(r.rolling.totalTokens, r.limits.rolling, 10)}`,
-      `7-day:         ${r.week.calls} calls | ${formatTokens(r.week.totalTokens)}/${formatTokens(r.limits.weekly)} tok | ${progressBar(r.week.totalTokens, r.limits.weekly, 10)}`,
-      `30-day:        ${r.month.calls} calls | ${formatTokens(r.month.totalTokens)}/${formatTokens(r.limits.monthly)} tok | ${progressBar(r.month.totalTokens, r.limits.monthly, 10)}`,
-      `All-time:      ${r.allTime.calls} calls | ${formatTokens(r.allTime.totalTokens)} tok | $${r.allTime.costUsd.toFixed(4)}`,
+      `Session:  ${r.session.calls} calls | ${formatTokens(r.session.inputTokens)}↑ ${formatTokens(r.session.outputTokens)}↓ | $${r.session.costUsd.toFixed(2)}`,
+      `Today:    ${r.today.calls} calls | ${formatTokens(r.today.totalTokens)} tok | $${r.today.costUsd.toFixed(2)}`,
+      `Rolling (5h):  ${r.rolling.calls} calls | $${r.rolling.costUsd.toFixed(2)}/$${r.limits.rolling.toFixed(0)} | ${progressBar(r.rolling.costUsd, r.limits.rolling, 10)}`,
+      `7-day:         ${r.week.calls} calls | $${r.week.costUsd.toFixed(2)}/$${r.limits.weekly.toFixed(0)} | ${progressBar(r.week.costUsd, r.limits.weekly, 10)}`,
+      `30-day:        ${r.month.calls} calls | $${r.month.costUsd.toFixed(2)}/$${r.limits.monthly.toFixed(0)} | ${progressBar(r.month.costUsd, r.limits.monthly, 10)}`,
+      `All-time:      ${r.allTime.calls} calls | ${formatTokens(r.allTime.totalTokens)} tok | $${r.allTime.costUsd.toFixed(2)}`,
     ];
     ctx.ui.setWidget("opencode-report", lines, { placement: "aboveEditor" });
   };
@@ -276,7 +276,7 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("opencode", {
-    description: "Show OpenCode usage: /opencode [--json|--reset|limit <r> <w> <m>|limit-pct <r%> <w%> <m%>]",
+    description: "Show OpenCode usage: /opencode [--json|--reset|limit <$r> <$w> <$m>|limit-pct <r%> <w%> <m%>]",
     handler: async (args, ctx) => {
       const tokens = args.trim().split(/\s+/).filter(Boolean);
 
@@ -321,16 +321,16 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
         const rolling = store.getRolling();
         const week = store.getRollingWeek();
         const month = store.getRollingMonth();
-        if (rolling.totalTokens === 0 || week.totalTokens === 0 || month.totalTokens === 0) {
+        if (rolling.costUsd === 0 || week.costUsd === 0 || month.costUsd === 0) {
           ctx.ui.notify("No usage data yet — can't compute limits from percentages", "warning");
           return;
         }
-        const r = Math.round(rolling.totalTokens / (rp / 100));
-        const w = Math.round(week.totalTokens / (wp / 100));
-        const m = Math.round(month.totalTokens / (mp / 100));
+        const r = Math.round(rolling.costUsd / (rp / 100));
+        const w = Math.round(week.costUsd / (wp / 100));
+        const m = Math.round(month.costUsd / (mp / 100));
         store.setLimits(r, w, m);
         pi.appendEntry("opencode-usage-settings", store.getSettings());
-        ctx.ui.notify(`Limits computed: rolling=${r.toLocaleString()} (${rp}%), weekly=${w.toLocaleString()} (${wp}%), monthly=${m.toLocaleString()} (${mp}%)`, "info");
+        ctx.ui.notify(`Limits: $${r.toFixed(0)} (${rp}%), $${w.toFixed(0)} (${wp}%), $${m.toFixed(0)} (${mp}%)`, "info");
         if (ctx.hasUI) renderStatus(ctx);
         return;
       }
@@ -339,19 +339,19 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
       if (limitIdx !== -1) {
         const values = tokens.slice(limitIdx + 1).filter((t) => !t.startsWith("-"));
         if (values.length < 3) {
-          ctx.ui.notify("Usage: /opencode limit <rolling> <weekly> <monthly>", "warning");
+          ctx.ui.notify("Usage: /opencode limit <rolling$> <weekly$> <monthly$>", "warning");
           return;
         }
-        const r = Number.parseInt(values[0], 10);
-        const w = Number.parseInt(values[1], 10);
-        const m = Number.parseInt(values[2], 10);
+        const r = Number.parseFloat(values[0]);
+        const w = Number.parseFloat(values[1]);
+        const m = Number.parseFloat(values[2]);
         if (!Number.isNaN(r) && !Number.isNaN(w) && !Number.isNaN(m) && r > 0 && w > 0 && m > 0) {
           store.setLimits(r, w, m);
           pi.appendEntry("opencode-usage-settings", store.getSettings());
-          ctx.ui.notify(`Limits set: rolling=${r.toLocaleString()}, weekly=${w.toLocaleString()}, monthly=${m.toLocaleString()}`, "info");
+          ctx.ui.notify(`Limits: $${r.toFixed(0)}, $${w.toFixed(0)}, $${m.toFixed(0)}`, "info");
           if (ctx.hasUI) renderStatus(ctx);
         } else {
-          ctx.ui.notify("Usage: /opencode limit <rolling> <weekly> <monthly> (positive integers)", "warning");
+          ctx.ui.notify("Usage: /opencode limit <rolling$> <weekly$> <monthly$> (positive dollar amounts)", "warning");
         }
         return;
       }
