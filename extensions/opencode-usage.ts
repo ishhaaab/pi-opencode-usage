@@ -39,6 +39,7 @@ interface UsageWindow {
 interface UsageReport {
   session: SessionTotals;
   today: UsageWindow;
+  rolling: UsageWindow;
   week: UsageWindow;
   month: UsageWindow;
   allTime: UsageWindow;
@@ -181,6 +182,12 @@ class UsageStore {
     return r;
   }
 
+  getRolling(): UsageWindow {
+    const r = queryStats(Date.now() - 5 * 60 * 60 * 1000);
+    if (!r) return { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0, totalTokens: 0 };
+    return r;
+  }
+
   getRollingWeek(): UsageWindow {
     const r = queryStats(dayStartMs(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)));
     if (!r) return { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0, totalTokens: 0 };
@@ -207,6 +214,7 @@ class UsageStore {
     return {
       session: this.getSessionUsage(),
       today: this.getToday(),
+      rolling: this.getRolling(),
       week: this.getRollingWeek(),
       month: this.getRollingMonth(),
       allTime: this.getAllTime(),
@@ -221,7 +229,7 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
 
   const renderStatus = (ctx: { ui: { setStatus: (key: string, text: string | undefined) => void } }): void => {
     const session = store.getSessionUsage();
-    const rolling = store.getAllTime();
+    const rolling = store.getRolling();
     const week = store.getRollingWeek();
     const month = store.getRollingMonth();
     const limits = store.getLimits();
@@ -240,10 +248,10 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
       "OpenCode Usage",
       `Session:  ${r.session.calls} calls | ${formatTokens(r.session.inputTokens)}↑ ${formatTokens(r.session.outputTokens)}↓ | $${r.session.costUsd.toFixed(4)}`,
       `Today:    ${r.today.calls} calls | ${formatTokens(r.today.totalTokens)} tok | $${r.today.costUsd.toFixed(4)}`,
-      `Rolling:  ${r.allTime.calls} calls | ${formatTokens(r.allTime.totalTokens)}/${formatTokens(r.limits.rolling)} tok | ${progressBar(r.allTime.totalTokens, r.limits.rolling, 10)}`,
-      `7-day:    ${r.week.calls} calls | ${formatTokens(r.week.totalTokens)}/${formatTokens(r.limits.weekly)} tok | ${progressBar(r.week.totalTokens, r.limits.weekly, 10)}`,
-      `30-day:   ${r.month.calls} calls | ${formatTokens(r.month.totalTokens)}/${formatTokens(r.limits.monthly)} tok | ${progressBar(r.month.totalTokens, r.limits.monthly, 10)}`,
-      `All-time: ${r.allTime.calls} calls | ${formatTokens(r.allTime.totalTokens)} tok | $${r.allTime.costUsd.toFixed(4)}`,
+      `Rolling (5h):  ${r.rolling.calls} calls | ${formatTokens(r.rolling.totalTokens)}/${formatTokens(r.limits.rolling)} tok | ${progressBar(r.rolling.totalTokens, r.limits.rolling, 10)}`,
+      `7-day:         ${r.week.calls} calls | ${formatTokens(r.week.totalTokens)}/${formatTokens(r.limits.weekly)} tok | ${progressBar(r.week.totalTokens, r.limits.weekly, 10)}`,
+      `30-day:        ${r.month.calls} calls | ${formatTokens(r.month.totalTokens)}/${formatTokens(r.limits.monthly)} tok | ${progressBar(r.month.totalTokens, r.limits.monthly, 10)}`,
+      `All-time:      ${r.allTime.calls} calls | ${formatTokens(r.allTime.totalTokens)} tok | $${r.allTime.costUsd.toFixed(4)}`,
     ];
     ctx.ui.setWidget("opencode-report", lines, { placement: "aboveEditor" });
   };
@@ -316,7 +324,7 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
           ctx.ui.notify("Usage: /usage -opencode limit-pct <rolling%> <weekly%> <monthly%>  (positive numbers)", "warning");
           return;
         }
-        const rolling = store.getAllTime();
+        const rolling = store.getRolling();
         const week = store.getRollingWeek();
         const month = store.getRollingMonth();
         if (rolling.totalTokens === 0 || week.totalTokens === 0 || month.totalTokens === 0) {
