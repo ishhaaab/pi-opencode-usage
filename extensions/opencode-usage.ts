@@ -275,16 +275,10 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
     if (ctx.hasUI) renderStatus(ctx);
   });
 
-  pi.registerCommand("usage", {
-    description: "Show usage statistics: /usage -opencode [--json|--reset|limit <r> <w> <m>|limit-pct <r%> <w%> <m%>]",
+  pi.registerCommand("opencode", {
+    description: "Show OpenCode usage: /opencode [--json|--reset|limit <r> <w> <m>|limit-pct <r%> <w%> <m%>]",
     handler: async (args, ctx) => {
       const tokens = args.trim().split(/\s+/).filter(Boolean);
-      const USAGE = "Usage: /usage -opencode [--json|--reset|limit <r> <w> <m>|limit-pct <r%> <w%> <m%>]";
-
-      if (!tokens.includes("-opencode")) {
-        ctx.ui.notify(USAGE, "warning");
-        return;
-      }
 
       if (tokens.includes("--json")) {
         const r = store.buildReport();
@@ -314,14 +308,14 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
       if (pctIdx !== -1) {
         const values = tokens.slice(pctIdx + 1).filter((t) => !t.startsWith("-"));
         if (values.length < 3) {
-          ctx.ui.notify("Usage: /usage -opencode limit-pct <rolling%> <weekly%> <monthly%>  (e.g. limit-pct 83 33 16)", "warning");
+          ctx.ui.notify("Usage: /opencode limit-pct <rolling%> <weekly%> <monthly%>  (e.g. /opencode limit-pct 83 33 16)", "warning");
           return;
         }
         const rp = Number.parseFloat(values[0]);
         const wp = Number.parseFloat(values[1]);
         const mp = Number.parseFloat(values[2]);
         if (Number.isNaN(rp) || Number.isNaN(wp) || Number.isNaN(mp) || rp <= 0 || wp <= 0 || mp <= 0) {
-          ctx.ui.notify("Usage: /usage -opencode limit-pct <rolling%> <weekly%> <monthly%>  (positive numbers)", "warning");
+          ctx.ui.notify("Usage: /opencode limit-pct <rolling%> <weekly%> <monthly%>  (positive numbers)", "warning");
           return;
         }
         const rolling = store.getRolling();
@@ -345,7 +339,7 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
       if (limitIdx !== -1) {
         const values = tokens.slice(limitIdx + 1).filter((t) => !t.startsWith("-"));
         if (values.length < 3) {
-          ctx.ui.notify("Usage: /usage -opencode limit <rolling> <weekly> <monthly>", "warning");
+          ctx.ui.notify("Usage: /opencode limit <rolling> <weekly> <monthly>", "warning");
           return;
         }
         const r = Number.parseInt(values[0], 10);
@@ -357,7 +351,7 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
           ctx.ui.notify(`Limits set: rolling=${r.toLocaleString()}, weekly=${w.toLocaleString()}, monthly=${m.toLocaleString()}`, "info");
           if (ctx.hasUI) renderStatus(ctx);
         } else {
-          ctx.ui.notify("Usage: /usage -opencode limit <rolling> <weekly> <monthly> (positive integers)", "warning");
+          ctx.ui.notify("Usage: /opencode limit <rolling> <weekly> <monthly> (positive integers)", "warning");
         }
         return;
       }
