@@ -8,21 +8,15 @@
  * - /usage -opencode --reset clears session counters
  * - /usage -opencode limit <weekly> <monthly> sets token limits
  *
- * Daily aggregates persist to ~/.omp/agent/opencode-usage.json across sessions.
- * Session totals reconstruct from the session branch on startup (resume/fork/tree-safe).
+ * Aggregates are queried from OMP's own stats.db (centralized, cross-session, always accurate).
+ * Session totals reconstruct from the session branch + live message_end events.
+ * Settings (limits) persist via session custom entries (recovered from getBranch()).
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promises as fs } from "node:fs";
+import { Database } from "bun:sqlite";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
-/** One day's aggregated OpenCode usage. */
-interface DailyUsage {
-  inputTokens: number;
-  outputTokens: number;
-  calls: number;
-  costUsd: number;
-}
 
 /** Per-session running totals (in-memory only). */
 interface SessionTotals {
@@ -30,16 +24,6 @@ interface SessionTotals {
   outputTokens: number;
   calls: number;
   costUsd: number;
-}
-
-/** Cross-session persistence shape (~/.omp/agent/opencode-usage.json). */
-interface UsageDb {
-  version: 1;
-  daily: Record<string, DailyUsage>;
-  settings: {
-    weeklyLimitTokens: number;
-    monthlyLimitTokens: number;
-  };
 }
 
 /** Aggregated window result. */
@@ -61,25 +45,25 @@ interface UsageReport {
   limits: { weekly: number; monthly: number };
 }
 
-/** Providers this extension tracks. Static table → Record. */
+/** Settings shape stored as custom session entry. */
+interface UsageSettings {
+  weeklyLimitTokens: number;
+  monthlyLimitTokens: number;
+}
+
+/** Providers this extension tracks. */
 const OPENCODE_PROVIDERS: Record<string, true> = {
   "opencode-go": true,
   "opencode-zen": true,
 };
 
-const DATA_PATH = join(homedir(), ".omp", "agent", "opencode-usage.json");
+const STATS_DB_PATH = join(homedir(), ".omp", "stats.db");
 const DEFAULT_WEEKLY_LIMIT = 1_000_000;
 const DEFAULT_MONTHLY_LIMIT = 4_000_000;
-const MAX_DAILY_ENTRIES = 1000;
-const SAVE_DEBOUNCE_MS = 2000;
 const BLOCKS = "▉▊▋▌▍▎▏";
 
-function defaultDb(): UsageDb {
-  return {
-    version: 1,
-    daily: {},
-    settings: { weeklyLimitTokens: DEFAULT_WEEKLY_LIMIT, monthlyLimitTokens: DEFAULT_MONTHLY_LIMIT },
-  };
+function defaultSettings(): UsageSettings {
+  return { weeklyLimitTokens: DEFAULT_WEEKLY_LIMIT, monthlyLimitTokens: DEFAULT_MONTHLY_LIMIT };
 }
 
 function formatTokens(n: number): string {
@@ -99,42 +83,54 @@ function progressBar(used: number, limit: number, width = 5): string {
   return `${bar} ${Math.round(pct * 100)}%`;
 }
 
-function dateKey(d: Date = new Date()): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+/** Midnight UTC of the given date, in ms. */
+function dayStartMs(d: Date = new Date()): number {
+  const u = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  return u.getTime();
+}
+
+/** Query stats.db for aggregated opencode usage since `sinceMs` (inclusive). */
+function queryStats(sinceMs: number): { inputTokens: number; outputTokens: number; totalTokens: number; calls: number; costUsd: number } | null {
+  try {
+    const db = new Database(STATS_DB_PATH, { readonly: true });
+    try {
+      const stmt = db.prepare(
+        `SELECT COALESCE(SUM(input_tokens),0) AS input_tokens,
+                COALESCE(SUM(output_tokens),0) AS output_tokens,
+                COALESCE(SUM(total_tokens),0) AS total_tokens,
+                COUNT(*) AS calls,
+                COALESCE(SUM(cost_total),0) AS cost_total
+         FROM messages
+         WHERE provider IN ('opencode-go','opencode-zen')
+         AND timestamp >= ?`,
+      );
+      const row = stmt.get(sinceMs) as { input_tokens: number; output_tokens: number; total_tokens: number; calls: number; cost_total: number } | undefined;
+      stmt.finalize();
+      if (!row) return null;
+      return { inputTokens: row.input_tokens, outputTokens: row.output_tokens, totalTokens: row.total_tokens, calls: row.calls, costUsd: row.cost_total };
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    console.error("[opencode-usage] stats.db query failed:", err);
+    return null;
+  }
 }
 
 class UsageStore {
-  #db: UsageDb = defaultDb();
   #session: SessionTotals = { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0 };
-  #saveTimer: ReturnType<typeof setTimeout> | undefined;
-  #dirty = false;
+  #settings: UsageSettings = defaultSettings();
 
-  async load(): Promise<void> {
-    try {
-      const raw = await fs.readFile(DATA_PATH, "utf8");
-      const parsed = JSON.parse(raw) as UsageDb;
-      if (parsed && parsed.version === 1 && parsed.daily && parsed.settings) {
-        this.#db = parsed;
+  /** Recover settings from the last "opencode-usage-settings" custom entry in the branch. */
+  recoverSettings(entries: Iterable<{ type: string; customType?: string; data?: unknown }>): void {
+    for (const entry of entries) {
+      if (entry.type === "custom" && entry.customType === "opencode-usage-settings") {
+        const d = entry.data as UsageSettings | undefined;
+        if (d && typeof d.weeklyLimitTokens === "number" && typeof d.monthlyLimitTokens === "number") {
+          this.#settings = { weeklyLimitTokens: d.weeklyLimitTokens, monthlyLimitTokens: d.monthlyLimitTokens };
+        }
       }
-    } catch {
-      // Missing or corrupt file — start fresh.
-      this.#db = defaultDb();
     }
-    this.trimOldEntries();
-  }
-
-  /** Drop daily entries older than MAX_DAILY_ENTRIES days. */
-  private trimOldEntries(): void {
-    const keys = Object.keys(this.#db.daily).sort();
-    if (keys.length <= MAX_DAILY_ENTRIES) return;
-    const cutoff = keys.length - MAX_DAILY_ENTRIES;
-    for (let i = 0; i < cutoff; i++) {
-      delete this.#db.daily[keys[i]];
-    }
-    this.#dirty = true;
   }
 
   /** Reconstruct session totals from the session entry list (resume/tree-safe). */
@@ -163,71 +159,46 @@ class UsageStore {
     this.#session.outputTokens += outputTokens;
     this.#session.costUsd += costUsd;
     this.#session.calls += 1;
-
-    const key = dateKey();
-    const day = this.#db.daily[key] ?? { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0 };
-    day.inputTokens += inputTokens;
-    day.outputTokens += outputTokens;
-    day.calls += 1;
-    day.costUsd += costUsd;
-    this.#db.daily[key] = day;
-    this.scheduleSave();
   }
 
   setLimits(weekly: number, monthly: number): void {
-    this.#db.settings.weeklyLimitTokens = weekly;
-    this.#db.settings.monthlyLimitTokens = monthly;
-    this.scheduleSave();
+    this.#settings = { weeklyLimitTokens: weekly, monthlyLimitTokens: monthly };
+  }
+
+  getSettings(): UsageSettings {
+    return { ...this.#settings };
   }
 
   getSessionUsage(): SessionTotals {
     return { ...this.#session };
   }
 
-  private rollingWindow(days: number): UsageWindow {
-    let inputTokens = 0, outputTokens = 0, calls = 0, costUsd = 0;
-    const today = new Date();
-    for (let i = 0; i < days; i++) {
-      const d = new Date(today);
-      d.setDate(d.getDate() - i);
-      const e = this.#db.daily[dateKey(d)];
-      if (e) {
-        inputTokens += e.inputTokens;
-        outputTokens += e.outputTokens;
-        calls += e.calls;
-        costUsd += e.costUsd;
-      }
-    }
-    return { inputTokens, outputTokens, calls, costUsd, totalTokens: inputTokens + outputTokens };
-  }
-
   getToday(): UsageWindow {
-    const e = this.#db.daily[dateKey()];
-    if (!e) return { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0, totalTokens: 0 };
-    return { ...e, totalTokens: e.inputTokens + e.outputTokens };
+    const r = queryStats(dayStartMs());
+    if (!r) return { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0, totalTokens: 0 };
+    return r;
   }
 
   getRollingWeek(): UsageWindow {
-    return this.rollingWindow(7);
+    const r = queryStats(dayStartMs(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)));
+    if (!r) return { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0, totalTokens: 0 };
+    return r;
   }
 
   getRollingMonth(): UsageWindow {
-    return this.rollingWindow(30);
+    const r = queryStats(dayStartMs(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000)));
+    if (!r) return { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0, totalTokens: 0 };
+    return r;
   }
 
   getAllTime(): UsageWindow {
-    let inputTokens = 0, outputTokens = 0, calls = 0, costUsd = 0;
-    for (const e of Object.values(this.#db.daily)) {
-      inputTokens += e.inputTokens;
-      outputTokens += e.outputTokens;
-      calls += e.calls;
-      costUsd += e.costUsd;
-    }
-    return { inputTokens, outputTokens, calls, costUsd, totalTokens: inputTokens + outputTokens };
+    const r = queryStats(0);
+    if (!r) return { inputTokens: 0, outputTokens: 0, calls: 0, costUsd: 0, totalTokens: 0 };
+    return r;
   }
 
   getLimits(): { weekly: number; monthly: number } {
-    return { weekly: this.#db.settings.weeklyLimitTokens, monthly: this.#db.settings.monthlyLimitTokens };
+    return { weekly: this.#settings.weeklyLimitTokens, monthly: this.#settings.monthlyLimitTokens };
   }
 
   buildReport(): UsageReport {
@@ -239,30 +210,6 @@ class UsageStore {
       allTime: this.getAllTime(),
       limits: this.getLimits(),
     };
-  }
-
-  /** Debounced atomic write. */
-  private scheduleSave(): void {
-    this.#dirty = true;
-    if (this.#saveTimer) return;
-    this.#saveTimer = setTimeout(() => {
-      this.#saveTimer = undefined;
-      void this.flush();
-    }, SAVE_DEBOUNCE_MS);
-  }
-
-  async flush(): Promise<void> {
-    if (!this.#dirty) return;
-    this.#dirty = false;
-    const content = JSON.stringify(this.#db, null, 2);
-    const tmp = `${DATA_PATH}.tmp`;
-    try {
-      await fs.writeFile(tmp, content, "utf8");
-      await fs.rename(tmp, DATA_PATH);
-    } catch {
-      // Keep running in-memory; next save retries.
-      this.#dirty = true;
-    }
   }
 }
 
@@ -297,7 +244,7 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
   };
 
   pi.on("session_start", async (_event, ctx) => {
-    await store.load();
+    store.recoverSettings(ctx.sessionManager.getBranch());
     store.rebuildSession(ctx.sessionManager.getBranch());
     if (ctx.hasUI) {
       ctx.ui.notify("OpenCode usage tracker loaded", "info");
@@ -313,10 +260,6 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
     if (!u) return;
     store.recordCall(u.input ?? 0, u.output ?? 0, u.cost?.total ?? 0);
     if (ctx.hasUI) renderStatus(ctx);
-  });
-
-  pi.on("session_shutdown", () => {
-    void store.flush();
   });
 
   pi.registerCommand("usage", {
@@ -365,6 +308,7 @@ export default function opencodeUsage(pi: ExtensionAPI): void {
         const m = Number.parseInt(values[1], 10);
         if (!Number.isNaN(w) && !Number.isNaN(m) && w > 0 && m > 0) {
           store.setLimits(w, m);
+          pi.appendEntry("opencode-usage-settings", store.getSettings());
           ctx.ui.notify(`Limits set: weekly=${w.toLocaleString()}, monthly=${m.toLocaleString()}`, "info");
           if (ctx.hasUI) renderStatus(ctx);
         } else {
