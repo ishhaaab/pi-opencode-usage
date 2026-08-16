@@ -27,7 +27,7 @@ Progress bars use 8-level Unicode block characters (`█▉▊▋▌▍▎▏░
 From GitHub:
 
 ```bash
-omp plugin install github:ishhaab/pi-opencode-usage
+omp plugin install github:ishhaaab/pi-opencode-usage
 ```
 
 Or with `pi`:
