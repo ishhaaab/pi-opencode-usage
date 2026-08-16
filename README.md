@@ -27,13 +27,13 @@ Progress bars use 8-level Unicode block characters (`█▉▊▋▌▍▎▏░
 From GitHub:
 
 ```bash
-omp plugin install github:ishhaab/pi-opencode-usage
+omp plugin install github:ishhaaab/pi-opencode-usage
 ```
 
 Or with `pi`:
 
 ```bash
-pi install github:ishhaab/pi-opencode-usage
+pi install github:ishhaaab/pi-opencode-usage
 ```
 
 Then restart your session. If already in an interactive session, try `/reload`.
