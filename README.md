@@ -33,7 +33,7 @@ omp plugin install github:ishhaaab/pi-opencode-usage
 Or with `pi`:
 
 ```bash
-pi install github:ishhaab/pi-opencode-usage
+pi install github:ishhaaab/pi-opencode-usage
 ```
 
 Then restart your session. If already in an interactive session, try `/reload`.
